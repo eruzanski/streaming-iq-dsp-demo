@@ -345,6 +345,41 @@ ghcr.io/<owner>/<repository>:0.1.0
 
 The release workflow uses the repository-provided `GITHUB_TOKEN`; no personal access token should be committed to the repository.
 
+
+### Published container
+
+Release `v0.1.0` is published to GitHub Container Registry:
+
+```bash
+docker pull ghcr.io/eruzanski/streaming-iq-dsp-demo:0.1.0
+```
+
+Run the benchmark directly from the released image:
+
+```bash
+docker run --rm \
+  ghcr.io/eruzanski/streaming-iq-dsp-demo:0.1.0 \
+  iq-benchmark --frames 100 --channels 8 --samples 256
+```
+
+The image supports:
+
+- `linux/amd64`
+- `linux/arm64`
+
+The release includes software-bill-of-materials and build-provenance attestations.
+
+A smoke test of the released ARM64 image on Apple Silicon produced:
+
+- 100 frames processed
+- 5 of 5 injected events detected
+- decode p99: 10.71 µs
+- DSP p99: 130.18 µs
+- 7,475 frames per second
+- 122.86 MB per second
+
+These container measurements are a release-artifact verification, not a replacement for the larger native benchmark reported above.
+
 ## What the demo proves
 
 - The binary contract is explicit and testable.
