@@ -2,31 +2,36 @@
 
 [![CI](https://github.com/eruzanski/streaming-iq-dsp-demo/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/eruzanski/streaming-iq-dsp-demo/actions/workflows/ci.yml)
 
-A clean-room, laptop-scale reference implementation of a production-shaped streaming I/Q pipeline.
-It uses only synthetic data and original code.
+A clean-room, laptop-scale reference implementation of a production-shaped streaming complex-I/Q pipeline. It uses only synthetic data and independently authored code.
 
 The repository demonstrates:
 
-- a versioned binary I/Q wire protocol
-- explicit numeric representation and endianness
-- ZeroMQ PUB/SUB transport with topic framing
-- sequence-gap, duplicate, size, shape, version, and CRC validation
-- a durable SQLite write-ahead spool after successful ZeroMQ receipt
+- a versioned binary I/Q wire protocol with explicit representation and endianness
+- signed 64-bit sequence and acquisition-time storage bounds
+- ZeroMQ XPUB/SUB transport with exact topic enforcement
+- transport-level message-size limits and frame size, shape, version, and CRC validation
+- sequence-gap, duplicate, corrupt-frame, and out-of-order observability
+- a durable SQLite write-ahead-log spool after successful ZeroMQ receipt
+- verified SQLite WAL mode, schema versioning, and transactional legacy migration
 - independently runnable publisher, capture, and DSP-worker processes
-- crash recovery using processing leases
-- an FFT-based reference detector for complex I/Q frames
-- structured JSON logs, health endpoints, and Prometheus metrics
+- processing leases with heartbeat renewal, stale-lease recovery, bounded attempts, and fencing tokens
+- explicit separation of deterministic bad-data failures from infrastructure failures
+- a signed-frequency FFT detector for complex I/Q frames
+- cached immutable DSP plans and finite-value validation before FFT processing
+- read-only database inspection that fails when the target database is missing
+- structured JSON logs, liveness/readiness endpoints, and Prometheus metrics
 - repeatable tests, fault injection, benchmarks, CI, Docker, and Docker Compose
 
-> This is not presented as a production-scale replacement for Pulsar, Flink, or Iceberg. It makes the difficult interfaces executable on a laptop and documents how each component maps to a distributed production system.
+> This is not presented as a production-scale replacement for Pulsar, Flink, or Iceberg. It makes the difficult interfaces and failure semantics executable on a laptop and documents how the same responsibilities map to a distributed production system.
 
 ## Architecture
 
 ```mermaid
 flowchart LR
-    P[Synthetic I/Q publisher] -->|ZeroMQ PUB/SUB\ntopic + binary frame| C[Capture service]
+    P[Synthetic I/Q publisher] -->|ZeroMQ XPUB/SUB\ntopic + binary frame| C[Capture service]
     C -->|validate and append| W[(SQLite WAL spool)]
-    W -->|lease pending frame| D[DSP worker]
+    W -->|claim + fencing token| D[DSP worker]
+    D -.->|lease heartbeat| W
     D -->|complete transaction| R[(Detection results)]
     D --> A[Structured alert event]
     C --> CM[/health and metrics/]
@@ -97,7 +102,7 @@ make demo
 make benchmark
 ```
 
-The native demo launches three separate local processes, publishes 200 frames, waits for capture and processing to complete, validates the database, and prints a JSON summary.
+The native demo launches separate capture, worker, and publisher processes. It waits for capture and worker readiness, waits for the exact ZeroMQ subscription before publication, publishes 200 frames, validates process exit status, opens the database read-only, asserts exact result and alert counts, performs an integrity check, and prints a JSON summary.
 
 When opening a new terminal, reactivate the environment before running host-side commands:
 
@@ -111,12 +116,14 @@ source .venv/bin/activate
 make compose-demo
 ```
 
-The Compose path builds one immutable runtime image and starts independent publisher, capture, and worker containers. The publisher and worker start concurrently with capture, allowing the demo to exercise the near-real-time path rather than intentionally accumulating the entire workload before DSP begins.
+The Compose path builds one immutable runtime image and starts independent capture, worker, and publisher containers. Capture must become ready before the worker and publisher start. The publisher then waits for the configured subscription before sending data, avoiding a fixed startup sleep and reducing the ZeroMQ slow-subscriber race.
 
 During the Compose run:
 
 - capture health and metrics: <http://localhost:8000/metrics>
 - worker health and metrics: <http://localhost:8001/metrics>
+
+The endpoints are available while the corresponding services are running.
 
 Inspect the persisted result after the services finish:
 
@@ -159,6 +166,8 @@ iq-publisher \
   --event-every 20
 ```
 
+The publisher uses an XPUB socket and waits for an exact `iq.raw` subscription before sending. Capture enforces exact topic equality even though ZeroMQ subscription filters are prefix-based.
+
 ## Fault injection
 
 The publisher can create gaps, duplicates, corrupt frames, and bursty traffic:
@@ -173,16 +182,43 @@ iq-publisher \
   --burst-pause-seconds 0.25
 ```
 
-The worker can intentionally terminate immediately after leasing a record. A replacement worker resets the stale lease and resumes processing:
+The worker can intentionally terminate immediately after claiming a record. A replacement worker recovers the stale lease and resumes processing:
 
 ```bash
 iq-worker --db demo.db --simulate-crash-after-claim 1 --lease-seconds 0.25
 # expected process exit code: 86
+
 sleep 1
+
 iq-worker --db demo.db --lease-seconds 0.25
 ```
 
-This behavior is covered by an automated integration test.
+During normal processing, the worker renews its active lease in the background. Each claim also receives a unique fencing token, so a stale worker cannot complete work after another worker has recovered and reassigned the record.
+
+These behaviors are covered by automated tests.
+
+## DSP behavior
+
+Each frame contains a two-dimensional complex64 array:
+
+```text
+[channel, time sample]
+```
+
+For each frame, the detector:
+
+1. validates finite detector configuration values;
+2. verifies that the configured band lies within `[-Nyquist, +Nyquist]`;
+3. verifies the decoded sample shape and rejects NaN or infinite I/Q values;
+4. obtains a cached immutable DSP plan keyed by sample rate, frame length, and band limits;
+5. removes each channel’s mean;
+6. applies a Hann window;
+7. computes the full complex FFT for every channel;
+8. compares mean in-band power with the median out-of-band reference power;
+9. converts the ratio to decibels;
+10. reports the highest-scoring absolute channel and whether it exceeds the threshold.
+
+Signed frequency bands are supported because general complex I/Q spectra are not constrained to the conjugate symmetry of real-valued signals.
 
 ## Benchmarking
 
@@ -192,22 +228,32 @@ Run the default benchmark:
 make benchmark
 ```
 
-Save a machine-specific result in the repository:
+Update the tracked machine-specific result:
 
 ```bash
-mkdir -p benchmarks/results
+make benchmark-save
+```
 
+By default, `benchmark-save` writes:
+
+```text
+benchmarks/results/m1-arm64-8x256.json
+```
+
+The CLI also creates missing output directories:
+
+```bash
 iq-benchmark \
   --frames 2000 \
   --channels 8 \
   --samples 256 \
   --sample-rate-hz 20000 \
-  --output benchmarks/results/m1-arm64-8x256.json
+  --output .local/benchmarks/experimental.json
 ```
 
 The report separates frame decode time from DSP time and includes p50, p95, p99, maximum, throughput, Python, NumPy, operating-system, and machine-architecture metadata.
 
-Laptop results are not production-capacity claims.
+Laptop results are reference measurements, not production-capacity claims.
 
 ## Verified laptop-scale results
 
@@ -217,9 +263,6 @@ Validated on:
 - macOS 26.5.2, ARM64
 - Python 3.12.10
 - NumPy 2.4.6
-- Docker Desktop 4.83.0
-- Docker Engine 29.6.2
-- Docker Compose 5.3.1
 
 ### Containerized streaming smoke test
 
@@ -231,27 +274,25 @@ Workload:
 - approximately 300 frames per second
 - 10 injected spectral events
 
-Result:
+Verified result:
 
 - 200 frames published
 - 200 frames received and durably inserted
 - 200 frames processed
 - 200 result records
 - 10 of 10 injected events detected
-- 0 sequence gaps
-- 0 corrupt frames
-- 0 duplicate frames
 - 0 processing failures
-- 0 pending records
+- 0 pending or processing records
+- SQLite schema version: 1
 - SQLite integrity: OK
 
-After first-call initialization, individual DSP calls observed in the containerized run were approximately **0.21–0.39 ms**. Acquisition-to-detection latency was generally approximately **2.4–13.9 ms** and includes ZeroMQ transport, SQLite persistence, process and container scheduling, polling, DSP, and result storage. The first event was a cold-start outlier and is not representative of warmed steady-state processing.
+This verifies the containerized integration path and final invariants. It does not establish a hard real-time end-to-end latency SLA.
 
 ### DSP microbenchmark
 
 Workload:
 
-- 2,000 frames
+- 2,000 measured frames
 - 50 warm-up frames
 - 8 channels
 - 256 samples per channel
@@ -259,15 +300,16 @@ Workload:
 
 Result:
 
-- 13,843 frames per second
-- 227.53 MB per second
-- decode p50: 4.38 µs
-- decode p95: 4.75 µs
-- decode p99: 5.71 µs
-- DSP p50: 65.67 µs
-- DSP p95: 67.59 µs
-- DSP p99: 70.13 µs
-- DSP maximum: 115.21 µs
+- 13,888 frames per second
+- 228.26 MB per second
+- decode p50: 4.17 µs
+- decode p95: 4.59 µs
+- decode p99: 5.50 µs
+- decode maximum: 23.79 µs
+- DSP p50: 65.38 µs
+- DSP p95: 68.00 µs
+- DSP p99: 78.63 µs
+- DSP maximum: 118.08 µs
 - 100 of 100 injected events detected
 
 The sub-millisecond result applies to the isolated, warmed DSP kernel. It does **not** establish a sub-millisecond end-to-end durable-pipeline SLA.
@@ -288,6 +330,7 @@ make check
 
 This executes:
 
+- Ruff formatting verification
 - Ruff linting
 - MyPy type checking against the Python 3.11 compatibility floor
 - pytest unit and integration tests
@@ -300,66 +343,66 @@ make audit
 
 The audit excludes the local editable project package and evaluates installed third-party dependencies for known vulnerabilities.
 
-The validated local result is:
+The validated local result for release `v0.2.0` is:
 
 ```text
-Ruff:       passed
-MyPy:       passed across 17 source files
-pytest:     12 tests passed
-pip-audit:  no known vulnerabilities found
-Compose:    full integration path passed
-SQLite:     integrity check passed
+Ruff format: passed
+Ruff lint:   passed
+MyPy:        passed
+pytest:      33 tests passed
+pip-audit:   no known vulnerabilities found
+Native demo: full three-process path passed
+Compose:     full integration path passed
+SQLite:      schema version and integrity checks passed
 ```
 
 ## CI and releases
 
-The included GitHub Actions workflows:
+The GitHub Actions CI workflow:
 
-- test Python 3.11, 3.12, and 3.13
-- run Ruff, MyPy, pytest, and a benchmark smoke test
-- build the Docker test stage
-- run the full Docker Compose integration path
-- perform a dependency audit
-- publish `linux/amd64` and `linux/arm64` images to GHCR for semantic-version tags
+- runs on pushes to `main`, pull requests, and manual dispatch;
+- tests Python 3.11, 3.12, and 3.13;
+- verifies Ruff formatting and linting;
+- runs MyPy and pytest;
+- runs a benchmark smoke test;
+- performs a blocking dependency audit with `pip-audit --skip-editable`;
+- builds the Docker test stage;
+- runs the full Docker Compose integration path.
 
-GitHub discovers workflows under:
+The release workflow runs for semantic-version tags matching `v*.*.*`. It:
+
+- logs in to GitHub Container Registry using the automatically provided `GITHUB_TOKEN`;
+- builds the runtime image for `linux/amd64` and `linux/arm64`;
+- publishes semantic-version and commit-SHA tags;
+- attaches software-bill-of-materials and build-provenance attestations.
+
+GitHub discovers both workflows under:
 
 ```text
 .github/workflows/
 ```
 
-The main CI workflow runs on pushes to `main`, pull requests, and manual dispatch. It executes on fresh GitHub-hosted runners, independent of the local Docker daemon.
-
-After the `main` workflow is green, create the first release image with:
-
-```bash
-git tag -a v0.1.0 -m "Initial public release"
-git push origin v0.1.0
-```
-
-With the included semantic-version metadata configuration, the image is published as:
-
-```text
-ghcr.io/<owner>/<repository>:0.1.0
-```
-
-The release workflow uses the repository-provided `GITHUB_TOKEN`; no personal access token should be committed to the repository.
-
-
 ### Published container
 
-Release `v0.1.0` is published to GitHub Container Registry:
+Release `v0.2.0` is published to GitHub Container Registry:
 
 ```bash
-docker pull ghcr.io/eruzanski/streaming-iq-dsp-demo:0.1.0
+docker pull ghcr.io/eruzanski/streaming-iq-dsp-demo:0.2.0
 ```
 
-Run the benchmark directly from the released image:
+Run the benchmark directly from the published image:
 
 ```bash
 docker run --rm \
-  ghcr.io/eruzanski/streaming-iq-dsp-demo:0.1.0 \
+  ghcr.io/eruzanski/streaming-iq-dsp-demo:0.2.0 \
   iq-benchmark --frames 100 --channels 8 --samples 256
+```
+
+Inspect the multi-platform manifest:
+
+```bash
+docker buildx imagetools inspect \
+  ghcr.io/eruzanski/streaming-iq-dsp-demo:0.2.0
 ```
 
 The image supports:
@@ -367,35 +410,34 @@ The image supports:
 - `linux/amd64`
 - `linux/arm64`
 
-The release includes software-bill-of-materials and build-provenance attestations.
+The release workflow uses the repository-provided `GITHUB_TOKEN`; no registry credential or personal access token is committed to the repository.
 
-A smoke test of the released ARM64 image on Apple Silicon produced:
-
-- 100 frames processed
-- 5 of 5 injected events detected
-- decode p99: 10.71 µs
-- DSP p99: 130.18 µs
-- 7,475 frames per second
-- 122.86 MB per second
-
-These container measurements are a release-artifact verification, not a replacement for the larger native benchmark reported above.
+See [CHANGELOG.md](CHANGELOG.md) for release details.
 
 ## What the demo proves
 
-- The binary contract is explicit and testable.
-- Corrupt, malformed, duplicate, and missing frames are observable.
-- Frames received from ZeroMQ survive a worker crash.
-- DSP behavior is validated with deterministic synthetic signals.
-- The service boundaries can be packaged and operated independently.
+- The binary wire contract is explicit and testable.
+- Topic matching, message size, frame size, shape, version, ranges, and CRC are validated.
+- Corrupt, malformed, duplicate, missing, and out-of-order frames are observable.
+- Frames committed after ZeroMQ receipt survive a worker crash.
+- Processing leases are renewed, stale claims are recoverable, and fencing blocks stale completion.
+- Deterministic bad-data failures are separated from infrastructure failures.
+- SQLite WAL mode and schema version are verified rather than assumed.
+- Legacy schema migration is explicit and transactional.
+- Database inspection is read-only and fails closed for a missing target.
+- DSP behavior is validated with deterministic positive- and negative-frequency synthetic signals.
+- Service boundaries can be packaged and operated independently.
 - Latency and throughput are measured rather than inferred from framework reputation.
-- A worker can process persisted frames concurrently with ongoing capture.
+- Persisted frames can be processed concurrently with ongoing capture.
 
 ## What the demo does not prove
 
 - end-to-end exactly-once delivery from an unacknowledged ZeroMQ publisher
+- recovery of a frame that ZeroMQ never delivered to capture
 - production distributed throughput or a hard sub-millisecond end-to-end SLA
 - Pulsar broker durability, Flink checkpoint recovery, or Iceberg commit semantics
-- multi-node horizontal scalability
+- multi-node horizontal scalability or distributed lease coordination
+- zero-downtime rolling schema migration across mixed application versions
 - representative performance on a real distributed acoustic sensing instrument
 
 See:
@@ -409,23 +451,29 @@ See:
 
 ## Production mapping
 
-The laptop-scale components map to a production deployment as follows:
+The laptop-scale components map to production responsibilities as follows:
 
 | Demo component | Production analogue |
 |---|---|
 | Synthetic publisher | Remote sensing instrument or recorded-data playback |
-| ZeroMQ PUB/SUB | Existing instrument-ingress protocol |
+| ZeroMQ XPUB/SUB | Existing instrument-ingress protocol |
 | Capture service | Hardened edge capture or bridge service |
-| SQLite WAL spool | Segmented local NVMe write-ahead log |
-| DSP worker | Flink keyed operator or low-latency Go, Java, C++, or Rust service |
+| SQLite WAL spool | Segmented, checksummed local NVMe write-ahead log |
+| Lease heartbeat and fencing | Distributed ownership and stale-writer protection |
+| DSP worker | Low-latency native service or Flink keyed operator |
 | SQLite results | Alert topic or operational data store |
-| Stored frame BLOB | Immutable raw object with Iceberg metadata |
+| Stored frame BLOB | Immutable chunked raw object with Iceberg metadata |
+| Native/Compose demo driver | Bounded replay or validation workflow |
 
-A production bridge would retain each locally persisted frame until a durable broker such as Pulsar acknowledged publication. Flink could then provide keyed state, event-time processing, replay, checkpoint recovery, enrichment, aggregation, and downstream Iceberg writes where its latency characteristics are acceptable.
+A production bridge would retain each locally persisted frame until a durable broker such as Pulsar acknowledged publication. Downstream processing would preserve stable frame identity and use idempotent writes. A dedicated native service would handle the hardest latency path, while Flink could provide keyed state, event-time processing, replay, checkpoint recovery, enrichment, aggregation, and downstream Iceberg writes where its latency characteristics are acceptable.
+
+Dagster, Prefect, or Airflow would belong in the control plane for bounded workflows such as replay, backfill, validation, compaction, deployment, and recovery exercises—not in the synchronous per-frame DSP path.
 
 ## Repository provenance
 
 This repository is intentionally independent of any employer codebase. It contains no proprietary schemas, names, endpoints, test data, commit history, or internal configuration. All signals are synthetic.
+
+“Clean-room” here means independently authored and free of employer-owned code or data; it does not claim a formal legal clean-room reverse-engineering process.
 
 ## License
 
