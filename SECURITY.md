@@ -19,5 +19,4 @@ python -m pip_audit
 git grep -nEi '(token|password|secret|api[_-]?key|internal[.-]|company[.-])'
 ```
 
-The grep command is a review aid, not proof that the repository is free of secrets. Enable GitHub
-secret scanning and push protection after creating the public repository.
+The grep command is a review aid, not proof that the repository is free of secrets. Enable GitHub secret scanning and push protection after creating the public repository.
