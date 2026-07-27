@@ -1,0 +1,40 @@
+{
+  "environment": {
+    "machine": "arm64",
+    "numpy": "2.4.6",
+    "platform": "macOS-26.5.2-arm64-arm-64bit",
+    "processor": "arm",
+    "python": "3.12.10"
+  },
+  "input": {
+    "bytes": 32872000,
+    "channels": 8,
+    "frames": 2000,
+    "megabytes": 32.872,
+    "sample_rate_hz": 20000,
+    "samples_per_channel": 256,
+    "warmup_frames": 50
+  },
+  "result": {
+    "decode_microseconds": {
+      "maximum": 23.792,
+      "mean": 4.236605,
+      "minimum": 3.833,
+      "p50": 4.166,
+      "p95": 4.5860499999999975,
+      "p99": 5.500419999999999
+    },
+    "detections": 100,
+    "dsp_microseconds": {
+      "maximum": 118.084,
+      "mean": 65.78883599999999,
+      "minimum": 63.209,
+      "p50": 65.375,
+      "p95": 68.0021,
+      "p99": 78.62625
+    },
+    "elapsed_seconds": 0.144010458,
+    "frames_per_second": 13887.880281583439,
+    "megabytes_per_second": 228.2612003081054
+  }
+}

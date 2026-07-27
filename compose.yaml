@@ -1,0 +1,117 @@
+name: streaming-iq-dsp-demo
+
+x-common: &common
+  build:
+    context: .
+    target: runtime
+  image: streaming-iq-dsp-demo:local
+  init: true
+  restart: "no"
+  read_only: true
+  tmpfs:
+    - /tmp:size=64m,mode=1777
+  cap_drop:
+    - ALL
+  security_opt:
+    - no-new-privileges:true
+
+services:
+  capture:
+    <<: *common
+    command:
+      - iq-capture
+      - --connect
+      - tcp://publisher:5555
+      - --topic
+      - iq.raw
+      - --db
+      - /var/lib/iq-demo/demo.db
+      - --metrics-port
+      - "8000"
+      - --idle-exit-seconds
+      - "10"
+      - --status-interval-seconds
+      - "1"
+    volumes:
+      - spool-data:/var/lib/iq-demo
+    ports:
+      - "${CAPTURE_METRICS_HOST_PORT:-8000}:8000"
+    healthcheck:
+      test: ["CMD", "iq-healthcheck", "--url", "http://127.0.0.1:8000/readyz"]
+      interval: 1s
+      timeout: 1s
+      retries: 20
+      start_period: 2s
+
+  worker:
+    <<: *common
+    command:
+      - iq-worker
+      - --db
+      - /var/lib/iq-demo/demo.db
+      - --metrics-port
+      - "8001"
+      - --idle-exit-seconds
+      - "15"
+      - --lease-seconds
+      - "2"
+      - --status-interval-seconds
+      - "1"
+    volumes:
+      - spool-data:/var/lib/iq-demo
+    ports:
+      - "${WORKER_METRICS_HOST_PORT:-8001}:8001"
+    depends_on:
+      capture:
+        condition: service_started
+    healthcheck:
+      test: ["CMD", "iq-healthcheck", "--url", "http://127.0.0.1:8001/readyz"]
+      interval: 1s
+      timeout: 1s
+      retries: 20
+      start_period: 2s
+
+  publisher:
+    <<: *common
+    command:
+      - iq-publisher
+      - --bind
+      - tcp://0.0.0.0:5555
+      - --topic
+      - iq.raw
+      - --frames
+      - "200"
+      - --rate
+      - "300"
+      - --channels
+      - "8"
+      - --samples
+      - "256"
+      - --event-every
+      - "20"
+      - --startup-delay-seconds
+      - "2.0"
+    depends_on:
+      capture:
+        condition: service_started
+
+  inspector:
+    <<: *common
+    profiles: ["tools"]
+    command:
+      - iq-inspect
+      - --db
+      - /var/lib/iq-demo/demo.db
+      - --expect-total
+      - "200"
+      - --expect-results
+      - "200"
+      - --min-alerts
+      - "8"
+      - --no-failures
+      - --integrity-check
+    volumes:
+      - spool-data:/var/lib/iq-demo
+
+volumes:
+  spool-data:
