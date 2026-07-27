@@ -3,11 +3,11 @@ from __future__ import annotations
 import socket
 import subprocess
 import sys
-import time
 from pathlib import Path
 
 import pytest
 
+from iq_streaming_demo.readiness import wait_for_http_ready
 from iq_streaming_demo.spool import DurableSpool
 
 
@@ -15,6 +15,8 @@ from iq_streaming_demo.spool import DurableSpool
 def test_fault_injection_rejects_corruption_and_deduplicates(tmp_path: Path) -> None:
     db = tmp_path / "faults.db"
     endpoint = f"tcp://127.0.0.1:{_free_port()}"
+    capture_health_port = _free_port()
+    worker_health_port = _free_port()
 
     capture = subprocess.Popen(
         [
@@ -25,34 +27,48 @@ def test_fault_injection_rejects_corruption_and_deduplicates(tmp_path: Path) -> 
             endpoint,
             "--db",
             str(db),
+            "--metrics-host",
+            "127.0.0.1",
             "--metrics-port",
-            "-1",
+            str(capture_health_port),
             "--idle-exit-seconds",
             "1.5",
             "--status-interval-seconds",
             "0.25",
         ]
     )
-    worker = subprocess.Popen(
-        [
-            sys.executable,
-            "-m",
-            "iq_streaming_demo.worker",
-            "--db",
-            str(db),
-            "--metrics-port",
-            "-1",
-            "--idle-exit-seconds",
-            "2.5",
-            "--lease-seconds",
-            "0.25",
-            "--status-interval-seconds",
-            "0.25",
-        ]
-    )
+    worker: subprocess.Popen[bytes] | None = None
 
     try:
-        time.sleep(0.3)
+        wait_for_http_ready(
+            url=f"http://127.0.0.1:{capture_health_port}/readyz",
+            process=capture,
+            timeout_seconds=5.0,
+        )
+        worker = subprocess.Popen(
+            [
+                sys.executable,
+                "-m",
+                "iq_streaming_demo.worker",
+                "--db",
+                str(db),
+                "--metrics-host",
+                "127.0.0.1",
+                "--metrics-port",
+                str(worker_health_port),
+                "--idle-exit-seconds",
+                "2.5",
+                "--lease-seconds",
+                "0.25",
+                "--status-interval-seconds",
+                "0.25",
+            ]
+        )
+        wait_for_http_ready(
+            url=f"http://127.0.0.1:{worker_health_port}/readyz",
+            process=worker,
+            timeout_seconds=5.0,
+        )
         published = subprocess.run(
             [
                 sys.executable,
@@ -64,8 +80,8 @@ def test_fault_injection_rejects_corruption_and_deduplicates(tmp_path: Path) -> 
                 "60",
                 "--rate",
                 "300",
-                "--startup-delay-seconds",
-                "0.5",
+                "--subscriber-wait-seconds",
+                "5",
                 "--drop-every",
                 "17",
                 "--duplicate-every",
@@ -80,12 +96,15 @@ def test_fault_injection_rejects_corruption_and_deduplicates(tmp_path: Path) -> 
         assert capture.wait(timeout=10) == 0
         assert worker.wait(timeout=10) == 0
     finally:
-        for process in (capture, worker):
+        processes = [capture]
+        if worker is not None:
+            processes.append(worker)
+        for process in processes:
             if process.poll() is None:
                 process.terminate()
                 process.wait(timeout=3)
 
-    with DurableSpool(db, synchronous="NORMAL") as spool:
+    with DurableSpool.open_read_only(db) as spool:
         summary = spool.summary()
         # 60 logical sequences - 3 intentional drops - 2 corrupt frames.
         # Three additional duplicate sends are collapsed by the primary key.

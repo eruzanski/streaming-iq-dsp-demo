@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import sqlite3
 import subprocess
 import sys
 import time
@@ -52,7 +53,11 @@ def test_replacement_worker_recovers_crashed_lease(tmp_path: Path) -> None:
     )
     assert crashed.returncode == SIMULATED_CRASH_EXIT_CODE
 
-    time.sleep(0.1)
+    connection = sqlite3.connect(db)
+    connection.execute("UPDATE frames SET locked_at_ns=0 WHERE status='processing'")
+    connection.commit()
+    connection.close()
+
     replacement = subprocess.run(
         [
             sys.executable,
