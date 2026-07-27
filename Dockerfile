@@ -23,7 +23,8 @@ COPY src ./src
 COPY tests ./tests
 RUN python -m pip install --upgrade pip \
  && python -m pip install -e '.[dev]'
-RUN ruff check . \
+RUN ruff format --check . \
+ && ruff check . \
  && mypy src \
  && pytest
 

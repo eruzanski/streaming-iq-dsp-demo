@@ -4,7 +4,7 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "streaming-iq-dsp-demo"
-version = "0.1.0"
+version = "0.2.0"
 description = "Synthetic ZeroMQ I/Q streaming, durable spooling, DSP, metrics, and recovery demo"
 readme = "README.md"
 requires-python = ">=3.11"
@@ -21,8 +21,6 @@ classifiers = [
   "Topic :: System :: Distributed Computing",
 ]
 dependencies = [
-  # NumPy 2.5 stubs use PEP 695 type-alias syntax that MyPy rejects
-  # when this project is checked against its Python 3.11 compatibility floor.
   "numpy>=1.26,<2.5",
   "prometheus-client>=0.22,<1",
   "pyzmq>=26,<28",

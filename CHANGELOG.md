@@ -2,6 +2,21 @@
 
 All notable changes to this project are documented here.
 
+## 0.2.0 - 2026-07-27
+
+- Added signed-frequency DSP bands across the full complex-I/Q Nyquist interval.
+- Added cached DSP plans and finite-value validation before FFT processing.
+- Added explicit data-failure versus infrastructure-failure handling.
+- Added lease heartbeats, bounded retries, and claim-specific fencing tokens.
+- Added read-only inspection and exact alert assertions.
+- Added exact topic enforcement and transport-level message-size limits.
+- Constrained sequence and acquisition fields to the signed 64-bit storage range.
+- Added verified SQLite WAL mode, schema versioning, and transactional legacy migration.
+- Replaced fixed startup sleeps with health and subscription readiness handshakes.
+- Expanded the test suite for negative frequencies, non-finite values, topic contracts,
+  schema migration, read-only inspection, fencing, heartbeat renewal, and storage bounds.
+- Made formatting and dependency auditing blocking CI checks.
+
 ## 0.1.0 - 2026-07-25
 
 - Added a versioned binary multichannel I/Q frame contract.

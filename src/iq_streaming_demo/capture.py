@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import math
 import time
 
 import zmq
@@ -37,8 +38,8 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     configure_logging(args.log_level)
-    if args.receive_high_water_mark <= 0 or args.max_frame_bytes <= 0:
-        raise SystemExit("high-water mark and maximum frame bytes must be positive")
+    _validate_args(args)
+    expected_topic = args.topic.encode("utf-8")
 
     metrics = CaptureMetrics.create()
     health = ServiceHealth()
@@ -50,18 +51,17 @@ def main(argv: list[str] | None = None) -> int:
     )
     stop = StopFlag()
     stop.install()
-
     context = zmq.Context()
     socket = context.socket(zmq.SUB)
-    socket.setsockopt(zmq.SUBSCRIBE, args.topic.encode("utf-8"))
+    socket.setsockopt(zmq.SUBSCRIBE, expected_topic)
     socket.setsockopt(zmq.RCVHWM, args.receive_high_water_mark)
+    socket.setsockopt(zmq.MAXMSGSIZE, max(args.max_frame_bytes, len(expected_topic)))
     socket.setsockopt(zmq.LINGER, 0)
     socket.connect(args.connect)
     poller = zmq.Poller()
     poller.register(socket, zmq.POLLIN)
-
     highest_sequence: dict[int, int] = {}
-    received = inserted = invalid = duplicates = gaps = out_of_order = 0
+    received = inserted = invalid = duplicates = gaps = out_of_order = unexpected_topics = 0
     last_activity = time.monotonic()
     last_status = 0.0
     exit_code = 0
@@ -77,8 +77,8 @@ def main(argv: list[str] | None = None) -> int:
                 db=args.db,
                 metrics_port=server.actual_port,
                 receive_high_water_mark=args.receive_high_water_mark,
+                max_frame_bytes=args.max_frame_bytes,
             )
-
             while not stop.is_set():
                 events = dict(poller.poll(args.poll_timeout_ms))
                 now_monotonic = time.monotonic()
@@ -89,14 +89,24 @@ def main(argv: list[str] | None = None) -> int:
                     received += 1
                     metrics.received.inc()
                     received_ns = time.time_ns()
-
                     if len(parts) != 2:
                         invalid += 1
                         metrics.invalid.inc()
                         log_event(LOGGER, "invalid_envelope", part_count=len(parts))
                         continue
-
                     topic_bytes, raw = parts
+                    if topic_bytes != expected_topic:
+                        unexpected_topics += 1
+                        invalid += 1
+                        metrics.unexpected_topics.inc()
+                        metrics.invalid.inc()
+                        log_event(
+                            LOGGER,
+                            "unexpected_topic",
+                            expected_topic=args.topic,
+                            received_topic=topic_bytes.decode("utf-8", errors="replace"),
+                        )
+                        continue
                     if len(raw) > args.max_frame_bytes:
                         invalid += 1
                         metrics.invalid.inc()
@@ -107,7 +117,6 @@ def main(argv: list[str] | None = None) -> int:
                             max_frame_bytes=args.max_frame_bytes,
                         )
                         continue
-
                     try:
                         frame = decode_frame(raw)
                     except FrameError as error:
@@ -120,7 +129,6 @@ def main(argv: list[str] | None = None) -> int:
                             bytes=len(raw),
                         )
                         continue
-
                     source_id = frame.header.source_id
                     sequence = frame.header.sequence
                     previous = highest_sequence.get(source_id)
@@ -140,13 +148,14 @@ def main(argv: list[str] | None = None) -> int:
                         elif sequence <= previous:
                             out_of_order += 1
                             metrics.out_of_order.inc()
-                    highest_sequence[source_id] = max(sequence, previous or sequence)
-
+                    highest_sequence[source_id] = (
+                        sequence if previous is None else max(sequence, previous)
+                    )
                     started_ns = time.perf_counter_ns()
                     was_inserted = spool.insert(
                         source_id=source_id,
                         sequence=sequence,
-                        topic=topic_bytes.decode("utf-8", errors="replace"),
+                        topic=args.topic,
                         raw_frame=raw,
                         acquisition_ns=frame.header.acquisition_ns,
                         received_ns=received_ns,
@@ -183,6 +192,7 @@ def main(argv: list[str] | None = None) -> int:
                         received=received,
                         inserted=inserted,
                         invalid=invalid,
+                        unexpected_topics=unexpected_topics,
                         duplicates=duplicates,
                         gaps=gaps,
                         out_of_order=out_of_order,
@@ -212,6 +222,7 @@ def main(argv: list[str] | None = None) -> int:
                 received=received,
                 inserted=inserted,
                 invalid=invalid,
+                unexpected_topics=unexpected_topics,
                 duplicates=duplicates,
                 gaps=gaps,
                 out_of_order=out_of_order,
@@ -223,8 +234,28 @@ def main(argv: list[str] | None = None) -> int:
         socket.close(linger=0)
         context.term()
         server.close()
-
     return exit_code
+
+
+def _validate_args(args: argparse.Namespace) -> None:
+    if args.receive_high_water_mark <= 0 or args.max_frame_bytes <= 0:
+        raise SystemExit("high-water mark and maximum frame bytes must be positive")
+    if args.max_spool_bytes <= 0:
+        raise SystemExit("maximum spool bytes must be positive")
+    if args.poll_timeout_ms <= 0:
+        raise SystemExit("poll timeout must be positive")
+    for name, value in {
+        "status_interval_seconds": args.status_interval_seconds,
+        "idle_exit_seconds": args.idle_exit_seconds,
+    }.items():
+        if not math.isfinite(value):
+            raise SystemExit(f"{name.replace('_', ' ')} must be finite")
+    if args.status_interval_seconds <= 0:
+        raise SystemExit("status interval must be positive")
+    if args.idle_exit_seconds < 0:
+        raise SystemExit("idle exit seconds must be nonnegative")
+    if not args.topic:
+        raise SystemExit("topic must not be empty")
 
 
 if __name__ == "__main__":

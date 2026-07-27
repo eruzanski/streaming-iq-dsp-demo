@@ -37,14 +37,17 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -e '.[dev]'
 
-      - name: Ruff
-        run: ruff check .
+      - name: Ruff format
+        run: python -m ruff format --check .
+
+      - name: Ruff lint
+        run: python -m ruff check .
 
       - name: MyPy
-        run: mypy src
+        run: python -m mypy src
 
       - name: Tests
-        run: pytest
+        run: python -m pytest
 
       - name: Benchmark smoke test
         run: |
@@ -52,10 +55,9 @@ jobs:
             --frames 100 \
             --channels 4 \
             --samples 128 \
-            --output benchmark-smoke.json
+            --output .local/ci/benchmark-smoke.json
 
   dependency-audit:
-    continue-on-error: true
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v6
@@ -66,7 +68,7 @@ jobs:
       - run: |
           python -m pip install --upgrade pip
           python -m pip install -e '.[dev]'
-          python -m pip_audit
+          python -m pip_audit --skip-editable
 
   docker-and-compose:
     runs-on: ubuntu-latest

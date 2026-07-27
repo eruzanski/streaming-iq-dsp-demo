@@ -24,7 +24,7 @@ flowchart LR
 | synthetic publisher | remote optical interrogator or deterministic playback service |
 | ZeroMQ topic and binary frame | existing acquisition contract |
 | capture process | colocated Python/Go/Rust/C++ edge service |
-| SQLite WAL | segmented, checksummed NVMe write-ahead log with quotas and compaction |
+| versioned SQLite WAL with fenced leases | segmented, checksummed NVMe WAL with quotas, compaction, and distributed ownership |
 | DSP worker | low-latency native service and/or keyed Flink operator |
 | result table | alert topic and operational event store |
 | raw frame BLOB | coherent immutable object chunk |

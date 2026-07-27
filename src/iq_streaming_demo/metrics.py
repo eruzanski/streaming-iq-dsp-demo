@@ -46,6 +46,7 @@ class CaptureMetrics:
     received: Counter
     inserted: Counter
     invalid: Counter
+    unexpected_topics: Counter
     duplicates: Counter
     sequence_gaps: Counter
     out_of_order: Counter
@@ -67,6 +68,11 @@ class CaptureMetrics:
             ),
             invalid=Counter(
                 "iq_frames_invalid_total", "Invalid I/Q frames rejected", registry=registry
+            ),
+            unexpected_topics=Counter(
+                "iq_unexpected_topics_total",
+                "Topic envelopes rejected because they did not exactly match",
+                registry=registry,
             ),
             duplicates=Counter(
                 "iq_frames_duplicate_total",

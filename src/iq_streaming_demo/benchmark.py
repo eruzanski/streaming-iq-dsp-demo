@@ -32,6 +32,8 @@ def main(argv: list[str] | None = None) -> int:
     args = build_parser().parse_args(argv)
     if min(args.frames, args.channels, args.samples, args.sample_rate_hz) <= 0:
         raise SystemExit("frame count and dimensions must be positive")
+    if args.warmup_frames < 0 or args.event_every < 0:
+        raise SystemExit("warmup frames and event interval must be nonnegative")
 
     rng = np.random.default_rng(42)
     raw_frames: list[bytes] = []
@@ -102,6 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     rendered = json.dumps(result_payload, indent=2, sort_keys=True)
     print(rendered)
     if args.output is not None:
+        args.output.parent.mkdir(parents=True, exist_ok=True)
         args.output.write_text(rendered + "\n", encoding="utf-8")
     return 0
 
