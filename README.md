@@ -1,5 +1,7 @@
 # Streaming I/Q DSP Demo
 
+[![CI](https://github.com/eruzanski/streaming-iq-dsp-demo/actions/workflows/ci.yml/badge.svg?branch=main&event=push)](https://github.com/eruzanski/streaming-iq-dsp-demo/actions/workflows/ci.yml)
+
 A clean-room, laptop-scale reference implementation of a production-shaped streaming I/Q pipeline.
 It uses only synthetic data and original code.
 
